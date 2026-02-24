@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Record Audio — Emerlie</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 480px; margin: 40px auto; padding: 0 20px;
+      color: #1a202c; background: #fff;
+    }
+    h1 { font-size: 1.4em; margin-bottom: 6px; }
+    .sub { color: #718096; font-size: 0.85em; margin-bottom: 28px; }
+
+    /* ── Mic button ────────────────────────────────────────────────────────── */
+    .mic-wrap { text-align: center; margin-bottom: 8px; }
+    #recordBtn {
+      width: 84px; height: 84px; border-radius: 50%; border: none;
+      background: #e53e3e; color: #fff; font-size: 2em; cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: background .2s, transform .1s; user-select: none;
+    }
+    #recordBtn.recording {
+      background: #2d3748;
+      animation: pulse 1.2s ease-in-out infinite;
+    }
+    #recordBtn:disabled { background: #cbd5e0; cursor: default; animation: none; }
+    @keyframes pulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(45,55,72,.4); }
+      50%       { box-shadow: 0 0 0 12px rgba(45,55,72,0); }
+    }
+    #recStatus {
+      text-align: center; font-size: .9em; color: #4a5568;
+      min-height: 20px; margin: 8px 0 14px;
+    }
+
+    /* ── Preview ───────────────────────────────────────────────────────────── */
+    audio { width: 100%; margin-bottom: 12px; display: none; }
+    audio.show { display: block; }
+    .row { display: flex; gap: 8px; margin-bottom: 16px; }
+
+    /* ── Buttons ───────────────────────────────────────────────────────────── */
+    .btn {
+      flex: 1; padding: 10px 16px; border: none; border-radius: 8px;
+      font-size: .92em; cursor: pointer; font-weight: 500;
+    }
+    .btn-blue  { background: #3182ce; color: #fff; }
+    .btn-blue:disabled { background: #90cdf4; cursor: default; }
+    .btn-ghost { background: #edf2f7; color: #4a5568; }
+
+    /* ── Divider ───────────────────────────────────────────────────────────── */
+    .divider {
+      display: flex; align-items: center; gap: 10px;
+      margin: 24px 0; color: #a0aec0; font-size: .8em;
+    }
+    .divider::before, .divider::after {
+      content: ''; flex: 1; border-top: 1px solid #e2e8f0;
+    }
+
+    /* ── File picker ───────────────────────────────────────────────────────── */
+    .drop-label {
+      display: block; border: 2px dashed #cbd5e0; border-radius: 10px;
+      padding: 22px; text-align: center; cursor: pointer;
+      color: #718096; font-size: .92em; margin-bottom: 10px;
+      transition: border-color .2s, color .2s;
+    }
+    .drop-label:hover { border-color: #3182ce; color: #3182ce; }
+    input[type=file] { display: none; }
+    #fileName { font-size: .82em; color: #718096; text-align: center; margin-bottom: 8px; min-height: 16px; }
+
+    /* ── Status ────────────────────────────────────────────────────────────── */
+    #uploadStatus { font-size: .88em; min-height: 18px; margin-top: 8px; text-align: center; }
+    .ok  { color: #38a169; }
+    .err { color: #e53e3e; }
+
+    footer { margin-top: 36px; text-align: center; font-size: .82em; color: #a0aec0; }
+    a { color: #3182ce; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+
+<h1>Record Audio</h1>
+<p class="sub">Audio is always saved as WAV on the server.</p>
+
+<!-- ── Microphone section ─────────────────────────────────────────────────── -->
+<div class="mic-wrap">
+  <button id="recordBtn" title="Start / stop recording">🎙</button>
+</div>
+<div id="recStatus">Tap the mic to start recording</div>
+
+<audio id="preview" controls></audio>
+
+<div class="row" id="recActions" style="display:none">
+  <button class="btn btn-blue" id="uploadRecBtn">Upload Recording</button>
+  <button class="btn btn-ghost" id="rerecordBtn">Re-record</button>
+</div>
+
+<!-- ── File-from-storage section ─────────────────────────────────────────── -->
+<div class="divider">or upload from storage</div>
+
+<label class="drop-label" for="fileInput">
+  📁 &nbsp;Tap to choose an audio file
+</label>
+<input type="file" id="fileInput" accept="audio/*,.wav,.mp3,.m4a,.ogg,.flac">
+<div id="fileName"></div>
+<div class="row">
+  <button class="btn btn-blue" id="uploadFileBtn" disabled>Upload File</button>
+</div>
+
+<div id="uploadStatus"></div>
+
+<footer><a href="/panel">Debug Panel →</a></footer>
+
+<!-- ── Scripts ────────────────────────────────────────────────────────────── -->
+<script src="/static/wav-encoder.js"></script>
+<script>
+'use strict';
+
+/* ─── Shared helpers ────────────────────────────────────────────────────── */
+const $status = document.getElementById('uploadStatus');
+
+function setStatus(msg, cls) {
+  $status.textContent = msg;
+  $status.className   = cls || '';
+}
+
+async function uploadWAV(blob, filename) {
+  setStatus('Uploading…', '');
+  const form = new FormData();
+  form.append('audio', blob, filename);
+  try {
+    const res  = await fetch('/upload', { method: 'POST', body: form });
+    const text = await res.text();
+    if (res.ok) setStatus('✓ Saved as: ' + text, 'ok');
+    else        setStatus('Server error: ' + text, 'err');
+  } catch (e) {
+    setStatus('Upload failed: ' + e, 'err');
+  }
+}
+
+/* Merge an array of Float32Arrays into one */
+function mergeChunks(chunks) {
+  const total  = chunks.reduce((s, c) => s + c.length, 0);
+  const merged = new Float32Array(total);
+  let   off    = 0;
+  for (const c of chunks) { merged.set(c, off); off += c.length; }
+  return merged;
+}
+
+/* ─── Microphone recording ──────────────────────────────────────────────── */
+const $recordBtn  = document.getElementById('recordBtn');
+const $recStatus  = document.getElementById('recStatus');
+const $preview    = document.getElementById('preview');
+const $recActions = document.getElementById('recActions');
+const $uploadRec  = document.getElementById('uploadRecBtn');
+const $rerecord   = document.getElementById('rerecordBtn');
+
+let audioCtx, mediaStream, scriptProc, sourceNode;
+let pcmChunks = [];
+let recording  = false;
+let wavBlob    = null;
+
+$recordBtn.addEventListener('click', async () => {
+  if (!recording) {
+    /* ── Start ── */
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioCtx    = new (window.AudioContext || window.webkitAudioContext)();
+      await audioCtx.resume(); // required on iOS after user gesture
+
+      sourceNode = audioCtx.createMediaStreamSource(mediaStream);
+      // bufferSize=4096, inputChannels=1, outputChannels=1
+      scriptProc = audioCtx.createScriptProcessor(4096, 1, 1);
+      pcmChunks  = [];
+
+      scriptProc.onaudioprocess = (e) => {
+        // Copy data out — the buffer is reused after the callback
+        pcmChunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+      };
+
+      sourceNode.connect(scriptProc);
+      scriptProc.connect(audioCtx.destination); // must be connected to run
+
+      recording = true;
+      $recordBtn.classList.add('recording');
+      $recordBtn.textContent    = '⏹';
+      $recStatus.textContent    = 'Recording… tap to stop';
+      $recActions.style.display = 'none';
+      $preview.classList.remove('show');
+      setStatus('', '');
+    } catch (e) {
+      $recStatus.textContent = 'Mic error: ' + e.message;
+    }
+  } else {
+    /* ── Stop ── */
+    sourceNode.disconnect();
+    scriptProc.disconnect();
+    mediaStream.getTracks().forEach(t => t.stop());
+    const sr = audioCtx.sampleRate;
+    await audioCtx.close();
+    recording = false;
+    $recordBtn.classList.remove('recording');
+    $recordBtn.textContent = '🎙';
+
+    const merged    = mergeChunks(pcmChunks);
+    const duration  = (merged.length / sr).toFixed(1);
+    const resampled = resample(merged, sr, TARGET_SAMPLE_RATE);
+    wavBlob         = encodeWAV(resampled, TARGET_SAMPLE_RATE);
+
+    $preview.src = URL.createObjectURL(wavBlob);
+    $preview.classList.add('show');
+    $recStatus.textContent    = `Done — ${duration}s → ${TARGET_SAMPLE_RATE} Hz WAV`;
+    $recActions.style.display = 'flex';
+  }
+});
+
+$uploadRec.addEventListener('click', async () => {
+  if (!wavBlob) return;
+  const ts  = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  await uploadWAV(wavBlob, `rec_${ts}.wav`);
+});
+
+$rerecord.addEventListener('click', () => {
+  wavBlob = null;
+  $preview.classList.remove('show');
+  $preview.src              = '';
+  $recActions.style.display = 'none';
+  $recStatus.textContent    = 'Tap the mic to start recording';
+  setStatus('', '');
+});
+
+/* ─── File-from-storage upload ──────────────────────────────────────────── */
+const $fileInput    = document.getElementById('fileInput');
+const $fileName     = document.getElementById('fileName');
+const $uploadFileBtn= document.getElementById('uploadFileBtn');
+
+let fileWavBlob = null;
+
+$fileInput.addEventListener('change', async () => {
+  const file = $fileInput.files[0];
+  if (!file) return;
+
+  $fileName.textContent    = 'Selected: ' + file.name;
+  $uploadFileBtn.disabled  = true;
+  fileWavBlob              = null;
+  setStatus('Decoding audio…', '');
+
+  try {
+    const arrBuf  = await file.arrayBuffer();
+    const ctx     = new (window.AudioContext || window.webkitAudioContext)();
+    const audioBuf= await ctx.decodeAudioData(arrBuf);
+    await ctx.close();
+
+    /* Mix down to mono if stereo */
+    let samples;
+    if (audioBuf.numberOfChannels === 1) {
+      samples = audioBuf.getChannelData(0);
+    } else {
+      const L = audioBuf.getChannelData(0);
+      const R = audioBuf.getChannelData(1);
+      samples = new Float32Array(L.length);
+      for (let i = 0; i < L.length; i++) samples[i] = (L[i] + R[i]) * 0.5;
+    }
+
+    const resampled2 = resample(samples, audioBuf.sampleRate, TARGET_SAMPLE_RATE);
+    fileWavBlob      = encodeWAV(resampled2, TARGET_SAMPLE_RATE);
+    const kb         = (fileWavBlob.size / 1024).toFixed(0);
+    setStatus(`Converted to WAV ✓  (${kb} kB, ${TARGET_SAMPLE_RATE} Hz)`, 'ok');
+    $uploadFileBtn.disabled = false;
+  } catch (e) {
+    setStatus('Could not decode file: ' + e.message, 'err');
+  }
+});
+
+$uploadFileBtn.addEventListener('click', async () => {
+  if (!fileWavBlob) return;
+  const orig = ($fileInput.files[0].name).replace(/\.[^.]+$/, '');
+  await uploadWAV(fileWavBlob, orig + '.wav');
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Control Panel — Emerlie</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 700px; margin: 40px auto; padding: 0 20px;
+      color: #1a202c; background: #fff;
+    }
+    h1  { font-size: 1.4em; margin-bottom: 4px; }
+    .sub { color: #718096; font-size: .82em; margin-bottom: 20px; }
+
+    /* ── Toolbar ─────────────────────────────────────────────────────────── */
+    .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 22px; }
+    .btn {
+      padding: 8px 16px; border: none; border-radius: 7px; cursor: pointer;
+      font-size: .88em; font-weight: 500;
+    }
+    .btn-blue  { background: #3182ce; color: #fff; }
+    .btn-ghost { background: #edf2f7; color: #4a5568; }
+    .btn-red   { background: #fc8181; color: #fff; }
+    .btn-sm    { padding: 4px 10px; font-size: .78em; border-radius: 5px; }
+
+    /* ── Section heading ─────────────────────────────────────────────────── */
+    h2 { font-size: 1em; color: #4a5568; text-transform: uppercase;
+         letter-spacing: .05em; margin: 28px 0 10px; }
+
+    /* ── Files table ─────────────────────────────────────────────────────── */
+    table { width: 100%; border-collapse: collapse; font-size: .86em; }
+    th {
+      text-align: left; padding: 8px 10px;
+      border-bottom: 2px solid #e2e8f0; color: #718096; font-weight: 600;
+    }
+    td { padding: 8px 10px; border-bottom: 1px solid #f0f4f8; vertical-align: middle; }
+    tr:hover td { background: #f7fafc; }
+    .file-link { color: #2b6cb0; text-decoration: none; word-break: break-all; }
+    .file-link:hover { text-decoration: underline; }
+
+    .badge {
+      display: inline-block; padding: 2px 9px; border-radius: 9999px;
+      font-size: .75em; font-weight: 700; white-space: nowrap;
+    }
+    .badge-pending  { background: #fef3c7; color: #92400e; }
+    .badge-done     { background: #d1fae5; color: #065f46; }
+
+    .actions { display: flex; gap: 6px; }
+    .empty { color: #a0aec0; font-style: italic; padding: 12px 0; }
+
+    /* ── Log box ─────────────────────────────────────────────────────────── */
+    .log-wrap {
+      background: #1a202c; border-radius: 10px;
+      padding: 14px 16px; height: 260px; overflow-y: auto;
+      font-family: 'Menlo', 'Consolas', monospace; font-size: .78em;
+    }
+    .log-empty { color: #4a5568; font-style: italic; }
+    .log-row   { margin-bottom: 3px; line-height: 1.6; }
+    .log-ts    { color: #4a5568; }
+    .log-upload  { color: #68d391; }
+    .log-poll    { color: #63b3ed; }
+    .log-command { color: #f6e05e; }
+
+    /* ── Audio player ────────────────────────────────────────────────────── */
+    #nowPlaying {
+      position: fixed; bottom: 0; left: 0; right: 0;
+      background: #2d3748; padding: 10px 20px;
+      display: none; align-items: center; gap: 12px;
+      z-index: 100;
+    }
+    #nowPlaying.show { display: flex; }
+    #nowPlaying span { color: #e2e8f0; font-size: .85em; flex: 1; }
+    #nowPlaying audio { flex: 2; max-width: 320px; }
+    #closePlayer { background: none; border: none; color: #a0aec0; font-size: 1.2em; cursor: pointer; }
+
+    footer { margin-top: 36px; font-size: .82em; color: #a0aec0; }
+    a { color: #3182ce; text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Indicator dot that pulses when auto-refresh fires */
+    .dot {
+      display: inline-block; width: 8px; height: 8px;
+      border-radius: 50%; background: #68d391; margin-left: 6px;
+      opacity: 0; transition: opacity .3s;
+    }
+    .dot.flash { opacity: 1; }
+  </style>
+</head>
+<body>
+
+<h1>Control Panel <span class="dot" id="dot"></span></h1>
+<p class="sub">Auto-refreshes every 3 s — showing live ESP32 ↔ server comms</p>
+
+<div class="toolbar">
+  <button class="btn btn-blue"  id="refreshBtn">↻ Refresh</button>
+  <button class="btn btn-ghost" id="clearQueueBtn">Reset Queue (all → Pending)</button>
+</div>
+
+<h2>Audio Files</h2>
+<table id="filesTable">
+  <thead>
+    <tr>
+      <th>Filename</th>
+      <th>Uploaded</th>
+      <th>ESP32 Status</th>
+      <th>Actions</th>
+    </tr>
+  </thead>
+  <tbody id="filesBody">
+    <tr><td colspan="4" class="empty">Loading…</td></tr>
+  </tbody>
+</table>
+
+<h2>Server Log</h2>
+<div class="log-wrap" id="logBox">
+  <div class="log-empty">Loading…</div>
+</div>
+
+<footer><a href="/">← Recorder</a></footer>
+
+<!-- Floating audio player -->
+<div id="nowPlaying">
+  <span id="playerLabel">—</span>
+  <audio id="playerAudio" controls></audio>
+  <button id="closePlayer" title="Close">✕</button>
+</div>
+
+<script>
+'use strict';
+
+/* ─── Helpers ───────────────────────────────────────────────────────────── */
+function fmtTime(iso) {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleString(undefined, {
+    dateStyle: 'short', timeStyle: 'medium'
+  });
+}
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
+    .replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+/* ─── Files table ───────────────────────────────────────────────────────── */
+async function loadFiles() {
+  const res   = await fetch('/files');
+  const files = await res.json();
+  const tbody = document.getElementById('filesBody');
+
+  if (!files.length) {
+    tbody.innerHTML = '<tr><td colspan="4" class="empty">No files yet.</td></tr>';
+    return;
+  }
+
+  // Sort newest first
+  files.sort((a, b) => (b.uploaded_at || '').localeCompare(a.uploaded_at || ''));
+
+  tbody.innerHTML = files.map(f => {
+    const badge = f.downloaded
+      ? '<span class="badge badge-done">Downloaded ✓</span>'
+      : '<span class="badge badge-pending">Pending</span>';
+    const fn = esc(f.filename);
+    return `<tr>
+      <td><a class="file-link" href="/audio/${encodeURIComponent(f.filename)}" target="_blank">${fn}</a></td>
+      <td>${fmtTime(f.uploaded_at)}</td>
+      <td>${badge}</td>
+      <td class="actions">
+        <button class="btn btn-ghost btn-sm" onclick="playFile('${fn}')">▶ Play</button>
+        <button class="btn btn-red   btn-sm" onclick="deleteFile('${fn}')">✕</button>
+      </td>
+    </tr>`;
+  }).join('');
+}
+
+/* ─── Log feed ──────────────────────────────────────────────────────────── */
+async function loadLogs() {
+  const res  = await fetch('/logs');
+  const logs = await res.json();
+  const box  = document.getElementById('logBox');
+
+  if (!logs.length) {
+    box.innerHTML = '<div class="log-empty">No events yet.</div>';
+    return;
+  }
+
+  box.innerHTML = logs.map(l => {
+    const cls = 'log-' + (l.event || 'other');
+    return `<div class="log-row">` +
+      `<span class="log-ts">${esc(l.ts)}</span> ` +
+      `<span class="${cls}">[${esc(l.event)}]</span> ` +
+      `${esc(l.detail)}` +
+      `</div>`;
+  }).join('');
+}
+
+/* ─── Refresh both ──────────────────────────────────────────────────────── */
+const dot = document.getElementById('dot');
+
+async function refresh() {
+  await Promise.all([loadFiles(), loadLogs()]);
+  // Flash the indicator dot
+  dot.classList.add('flash');
+  setTimeout(() => dot.classList.remove('flash'), 600);
+}
+
+/* ─── Commands ──────────────────────────────────────────────────────────── */
+async function sendCommand(action, filename) {
+  await fetch('/command', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, filename: filename || '' })
+  });
+  await refresh();
+}
+
+function deleteFile(filename) {
+  if (!confirm(`Delete "${filename}"?\nThis cannot be undone.`)) return;
+  sendCommand('delete', filename);
+}
+
+/* ─── Inline player ─────────────────────────────────────────────────────── */
+const $nowPlaying  = document.getElementById('nowPlaying');
+const $playerLabel = document.getElementById('playerLabel');
+const $playerAudio = document.getElementById('playerAudio');
+const $closePlayer = document.getElementById('closePlayer');
+
+function playFile(filename) {
+  $playerLabel.textContent = filename;
+  $playerAudio.src         = '/audio/' + encodeURIComponent(filename);
+  $nowPlaying.classList.add('show');
+  $playerAudio.play().catch(() => {});
+}
+
+$closePlayer.addEventListener('click', () => {
+  $playerAudio.pause();
+  $playerAudio.src = '';
+  $nowPlaying.classList.remove('show');
+});
+
+/* ─── Wire up buttons & auto-refresh ────────────────────────────────────── */
+document.getElementById('refreshBtn').addEventListener('click', refresh);
+document.getElementById('clearQueueBtn').addEventListener('click',
+  () => sendCommand('clear_queue'));
+
+refresh();                          // initial load
+setInterval(refresh, 3000);        // auto-refresh every 3 s
+</script>
+</body>
+</html>

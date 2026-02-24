@@ -1,0 +1,11 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(git show-ref:*)",
+      "Bash(git describe:*)",
+      "Bash(python -m pip install:*)",
+      "Bash(timeout 5 python:*)",
+      "Bash(python:*)"
+    ]
+  }
+}
